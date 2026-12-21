@@ -60,7 +60,7 @@ function renderScore() {
       const x = x0 + mPad + it.start * slotW + 12, cur = it.id === lastId;
       const col = cur ? '#d9650a' : ink;
       if (it.kind === 'rest') { drawRest(svg, x, top, ls, it.dur, ink); return; }
-      const cn = it.notes.length > 1 ? GT.nameChord(it.notes.map((q) => q.midi)) : null;
+      const evx = S.events.find((v) => v.id === it.id), cn = it.notes.length > 1 ? ((evx && evx.label) || GT.nameChord(it.notes.map((q) => q.midi))) : null;
       if (cn) el(svg, 'text', { x: x - 6, y: top - 12, 'font-size': 17, 'font-weight': 700, fill: cur ? '#d9650a' : '#1c1712', 'font-family': '-apple-system,sans-serif' }, cn);
       const heads = it.notes.map((a) => ({ idx: stIdx(a.midi), acc: ACC[(a.midi + 12) % 12], a })).sort((p, q) => p.idx - q.idx);
       let prev = -9, disp = false;
@@ -110,6 +110,7 @@ function cycle(id) {
 function addEvent(ev) {
   if (S.t0 == null) S.t0 = ev.t;
   ev.id = S.nextId++;
+  if (ev.preset) { ev.cands = [ev.preset]; ev.chosen = ev.preset; ev.locked = true; S.events.push(ev); renderAll(true); return; }
   ev.cands = GT.candidates(ev.notes, tuningMidi(), S.capo, S.maxFret);
   // guitar physics: if the set of notes cannot be fretted (stretch > 4 frets etc.), drop the weakest partial (usually a harmonic)
   while (ev.notes.length > 1 && (!ev.cands.length || ev.cands[0].cost >= 50)) {
@@ -122,7 +123,7 @@ function addEvent(ev) {
   renderAll(true);
 }
 function recompute() {
-  S.events.forEach((e) => { e.cands = GT.candidates(e.notes, tuningMidi(), S.capo, S.maxFret); e.chosen = null; e.locked = false; });
+  S.events.filter((e) => !e.preset).forEach((e) => { e.cands = GT.candidates(e.notes, tuningMidi(), S.capo, S.maxFret); e.chosen = null; e.locked = false; });
   GT.solve(S.events, 9999); renderAll();
 }
 function renderAll(focusLast) {
@@ -130,11 +131,11 @@ function renderAll(focusLast) {
   const last = S.events.filter((e) => e.chosen).pop();
   if (last && !(S.live && S.live.active)) drawFretboard(last.chosen.assign);
   else if (!last && !(S.live && S.live.active)) drawFretboard([]);
-  if (last) { S.lastHand = last.chosen.pos != null ? last.chosen.pos : S.lastHand; showPos(last.chosen.assign, last.notes); }
+  if (last) { S.lastHand = last.chosen.pos != null ? last.chosen.pos : S.lastHand; showPos(last.chosen.assign, last.notes, last.label); }
 }
-function showPos(assign, notes) {
+function showPos(assign, notes, label) {
   const names = notes.map(GT.noteName).join(' ');
-  const ch = notes.length > 1 ? GT.nameChord(notes) : null;
+  const ch = notes.length > 1 ? (label || GT.nameChord(notes)) : null;
   $('note').textContent = notes.length > 1 ? (ch || '♪×' + notes.length) : GT.noteName(notes[0]);
   $('note').style.fontSize = (ch && ch.length > 4) ? '58px' : '';
   $('pos').innerHTML = assign.map((a) => `<b>${6 - a.s + (tuningMidi().length - 6)}弦</b> ${a.fret}F`).join(' / ') + `<br><span style="color:var(--dim);font-size:12px">${names}</span>`;
@@ -181,6 +182,10 @@ class Engine {
     const m2 = t + 4 * sd; L.push({ t: m2, midis: [45, 52, 57, 60, 64], strum: 0.012, dur: 1.8 }, { t: m2 + 2 * sd, midis: [48, 52, 55, 60, 64], strum: 0.012, dur: 1.8 });
     const m3 = t + 8 * sd; [64, 67, 69, 67, 64, 62, 60, 62].forEach((m, i) => L.push({ t: m3 + i * E, midis: [m], dur: 0.6 }));
     const m4 = t + 12 * sd; L.push({ t: m4, midis: [40, 47, 52, 55, 59, 64], strum: 0.012, dur: 3 });
+    if (window.__demoKind === 'strum') {   // test hook: a strummed progression
+      L.length = 0; const prog = [[48, 52, 55, 60, 64], [43, 47, 50, 55, 59, 67], [45, 52, 57, 60, 64], [41, 48, 53, 57, 60, 65], [40, 47, 52, 55, 59, 64], [50, 57, 62, 66], [45, 52, 57, 61, 64], [47, 54, 59, 62, 66]];
+      prog.forEach((c, i) => L.push({ t: t + i * 2 * sd, midis: c, strum: 0.014, dur: 1.8 }));
+    }
     const data = GT.synth(L, sr, t + 17 * sd);
     const nz = window.__demoNoise || 0;   // test hook: add white noise + 50Hz hum + rumble
     if (nz) for (let i = 0; i < data.length; i++) data[i] += nz * ((Math.random() * 2 - 1) * 1.7 + 0.8 * Math.sin(2 * Math.PI * 50 * i / sr) + 0.6 * Math.sin(2 * Math.PI * 7 * i / sr));
@@ -223,17 +228,39 @@ class Engine {
     fh.push(flux); if (fh.length > 12) fh.shift();
     window.__flux && window.__flux.push([+(start / sr).toFixed(2), +flux.toFixed(1), +rms.toFixed(4)]);
     const fthr = Math.max(12, fmean * 2.5 + 6);
-    const onset = rms > gate && flux > fthr && flux >= fprev && bi - this.lastOnset >= 4;
+    const onset = $('mode').value !== 'mono' && rms > gate && flux > fthr && flux >= fprev && bi - this.lastOnset >= 4;
     if (this.pending && (onset || this.total >= this.pending.need)) this.analyze(onset ? start : Math.min(this.total, this.pending.need));
-    if (onset) { this.lastOnset = bi; this.pending = { t: start / sr, s: start, need: start + Math.floor(0.2 * sr), peak: rms }; }
+    if (onset) { this.lastOnset = bi; this.pending = { t: start / sr, s: start, need: start + Math.floor(($('mode').value === 'chord' ? 0.26 : 0.2) * sr), peak: rms }; }
+    if ((this.diagN = (this.diagN || 0) + 1) % 10 === 0) $('diag').textContent = `入力 ${rms.toFixed(3)} ／ ノイズ ${this.noise.toFixed(4)} ／ しきい値 ${gate.toFixed(3)}` + (this.lastR ? ` ／ 音の確かさ ${this.lastR.clarity.toFixed(2)}` : '');
     // live pitch (~every 2 blocks)
     if ((this.liveN++ & 1) === 0 && this.total > 4096) {
       if (rms > gate * 0.7) {
         this.silent = 0;
         const r = GT.mpm(this.win(this.total, 4096), sr);
+        if ($('mode').value === 'mono') this.track(r, rms, gate, start);
+        this.lastR = r;
         if (r.clarity > 0.88 && r.freq > 70) onLive({ midi: GT.freqToMidi(r.freq), level: Math.min(1, rms * 4) });
         else onLive({ midi: null, level: Math.min(1, rms * 4) });
       } else if (++this.silent > 6) onLive({ midi: null, level: rms * 4 });
+    }
+  }
+  track(r, rms, gate, start) {
+    const sr = this.sr, T = this.tk || (this.tk = { frames: [], cur: null, minSince: 1, sil: 0, since: 0, prev: 0 });
+    const ok = rms > gate && r.clarity > 0.72 && r.freq > 70 && r.freq < 1400;
+    const m = ok ? Math.round(GT.freqToMidi(r.freq)) : null;
+    T.frames.push({ m, t: start / sr }); if (T.frames.length > 6) T.frames.shift(); T.since++;
+    const prev = T.prev; T.prev = rms;
+    if (m == null) { if (rms <= gate && ++T.sil >= 3 && T.cur) { if (this.last && this.last.offT == null) this.last.offT = start / sr; T.cur = null; } return; }
+    T.sil = 0;
+    const l3 = T.frames.slice(-3); if (l3.length < 3 || !l3.every((x) => x.m === m)) return;
+    const emit = () => { const ev = { t: l3[0].t, notes: [m], scores: [1], peak: rms, offT: null }; this.last = ev; T.minSince = rms; T.since = 0; onEvent(ev); };
+    if (!T.cur || T.cur.midi !== m) {
+      // while the previous note is fading, pitch estimates wobble (octave jumps): don't turn those into notes
+      if (T.cur && rms < T.cur.peak * 0.5 && rms <= prev * 1.25) return;
+      T.cur = { midi: m, peak: rms }; emit();
+    } else {
+      T.cur.peak = Math.max(T.cur.peak, rms); T.minSince = Math.min(T.minSince, rms);
+      if (rms > T.minSince * 2.2 && rms > gate * 1.5 && T.since >= 5) { T.cur.peak = rms; emit(); }   // same note plucked again
     }
   }
   analyze(end) {
@@ -241,6 +268,16 @@ class Engine {
     const L = end - p.s; if (L < 1800 || p.peak < this.noise * 4) return;
     let n = 2048; while (n * 2 <= Math.min(L, 8192)) n *= 2;
     const buf = this.win(end, n), sr = this.sr;
+    if ($('mode').value === 'chord') {
+      const preW = p.s - n >= 0 ? this.win(p.s, n) : null;
+      const res = GT.chordFromAudio(buf, sr, { pre: preW, preGain: 0.7, noise: this.quiet && this.quiet.map((q) => q.subarray(8192 - n)), noiseGain: 1.2 });
+      if (!res) return;
+      const shape = GT.chordShape(res.tones, res.root, tuningMidi(), S.capo, 12); if (!shape) return;
+      const fr = shape.assign.filter((x) => x.fret > 0).map((x) => x.fret);
+      const preset = { assign: shape.assign, cost: 0, pos: fr.length ? (Math.min(...fr) + Math.max(...fr)) / 2 : null };
+      const ev = { t: p.t, notes: shape.assign.map((x) => x.midi), label: res.name, preset, peak: p.peak, offT: null };
+      this.last = ev; onEvent(ev); return;
+    }
     const pre = p.s - n >= 0 && this.total - (p.s - 0) < this.RING - n ? this.win(p.s, n) : null;   // what was ringing just before the attack
     const found = GT.polyDetect(buf, sr, { pre, preGain: 0.6, rel: 0.36, abs: 0.95, peakThr: 0.17, noise: this.quiet && this.quiet.map((q) => q.subarray(8192 - n)), noiseGain: 1.1, minMidi: Math.min(...tuningMidi()) + S.capo, maxMidi: Math.max(...tuningMidi()) + S.capo + S.maxFret });
     // a lone weak "octave/12th above" partner of a strong note is almost always its harmonic, not a second string

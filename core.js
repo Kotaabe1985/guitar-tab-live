@@ -222,6 +222,61 @@
     return SHARP[best.r] + best.q + (best.r !== bass ? '/' + SHARP[bass] : '');
   }
 
+  /* ---------- chord recognition from chroma + playable shape search ---------- */
+  const EXT = { add9: 2, '6': 9, m6: 9, '7': 10, maj7: 11, m7: 10, m7b5: 10, '7sus4': 10 };
+  function chordFromAudio(buf, sr, o = {}) {
+    const n = buf.length, mag = magSpectrum(buf);
+    if (o.noise && o.noise.length) {
+      const acc = new Float64Array(mag.length); o.noise.forEach((nb) => { const m = magSpectrum(nb); for (let i = 0; i < acc.length; i++) acc[i] += m[i] / o.noise.length; });
+      for (let i = 0; i < mag.length; i++) mag[i] = Math.max(0, mag[i] - (o.noiseGain || 1.2) * acc[i]);
+    }
+    if (o.pre && o.pre.length === n) { const pm = magSpectrum(o.pre); for (let i = 0; i < mag.length; i++) mag[i] = Math.max(0, mag[i] - (o.preGain || 0.7) * pm[i]); }   // drop what was already ringing
+    const peaks = findPeaks(mag, sr, n, 75, 1800); if (!peaks.length) return null;
+    const mx = Math.max(...peaks.map((p) => p.a)), chroma = new Array(12).fill(0);
+    peaks.forEach((p) => {
+      const a = Math.sqrt(p.a / mx); if (a < 0.12) return;
+      const m = freqToMidi(p.f), r = Math.round(m), dev = Math.abs(m - r);
+      if (dev < 0.38) chroma[((r % 12) + 12) % 12] += a * (1 - dev * 1.4) * (p.f < 250 ? 1.3 : p.f > 600 ? 0.45 : 1);   // low strings carry the root
+    });
+    const cm = Math.max(...chroma); if (cm <= 0) return null;
+    const c = chroma.map((x) => x / cm);
+    let best = null;
+    for (let r = 0; r < 12; r++) for (const [q, iv] of CH) {
+      if (q === '5' || q === 'dim7' || q === 'aug') continue;
+      const tones = iv.map((i) => (r + i) % 12), set = new Set(tones), ext = EXT[q];
+      let present = 0, miss = 0, extra = 0;
+      tones.forEach((t, k) => { present += Math.min(c[t], 1); if (c[t] < 0.22) miss++; if (ext != null && (t === (r + ext) % 12) && c[t] < 0.55) miss += 2; });   // 7ths/9ths are usually just harmonics unless clearly present
+      for (let p = 0; p < 12; p++) if (!set.has(p)) extra += c[p];
+      const score = present - 0.9 * extra - 1.6 * miss + 0.35 * c[r] - (iv.length > 3 ? 0.35 : 0);
+      if (!best || score > best.score) best = { score, root: r, quality: q, tones, name: SHARP[r] + q };
+    }
+    return best && best.score > 0.8 ? Object.assign(best, { chroma: c }) : null;
+  }
+  /* the most natural way to finger a chord: real guitar shapes (x32010, 022000, barre shapes...) */
+  function chordShape(tones, root, tuning, capo = 0, maxFret = 12, bassPc = root) {
+    const n = tuning.length, tset = new Set(tones), opts = [];
+    for (let s = 0; s < n; s++) { const o = [-1]; for (let f = 0; f <= maxFret; f++) if (tset.has((tuning[s] + capo + f) % 12)) o.push(f); opts.push(o); }
+    let best = null; const cur = new Array(n).fill(-1);
+    (function rec(s) {
+      if (s === n) {
+        const played = []; for (let i = 0; i < n; i++) if (cur[i] >= 0) played.push({ s: i, fret: cur[i], midi: tuning[i] + capo + cur[i] });
+        if (played.length < Math.min(4, n - 1)) return;
+        const lo = played[0].s, hi = played[played.length - 1].s;
+        if (played.length !== hi - lo + 1) return;                                   // no muted strings in the middle
+        const have = new Set(played.map((x) => x.midi % 12)); if (!tones.every((t) => have.has(t))) return;
+        const sc = scoreAssign(played, n); if (sc.cost >= 50) return;
+        const mnf = Math.min(...played.filter((x) => x.fret > 0).map((x) => x.fret).concat([99])); let cost = sc.cost - 0.35 * played.length + 0.3 * lo + (mnf < 99 ? 0.3 * mnf : 0);                        // prefer fuller voicings; muted bass strings cost a little
+        if (played[0].midi % 12 !== bassPc) cost += 2.5;                             // bass should be the root (or the detected bass)
+        cost += 0.02 * Math.abs((sc.pos == null ? 0 : sc.pos) - 3);
+        if (!best || cost < best.cost) best = { cost, assign: sc.assign };
+        return;
+      }
+      for (const f of opts[s]) { cur[s] = f; rec(s + 1); }
+      cur[s] = -1;
+    })(0);
+    return best;
+  }
+
   /* ---------- quantise to measures ---------- */
   const ALLOWED = [16, 12, 8, 6, 4, 3, 2, 1];
   function buildScore(events, { bpm, t0, spm = 16 }) {
@@ -329,5 +384,5 @@
     return out;
   }
 
-  return { nameChord, TUNINGS, noteName, midiToFreq, freqToMidi, mpm, polyDetect, candidates, solve, trans, buildScore, asciiTab, musicXML, synth, magSpectrum };
+  return { chordFromAudio, chordShape, nameChord, TUNINGS, noteName, midiToFreq, freqToMidi, mpm, polyDetect, candidates, solve, trans, buildScore, asciiTab, musicXML, synth, magSpectrum };
 });
