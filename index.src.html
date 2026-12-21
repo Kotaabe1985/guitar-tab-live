@@ -63,6 +63,14 @@ input[type=number]{width:64px}label{color:var(--dim);font-size:12px;display:flex
 
 <div id="scoreWrap"><svg id="score" height="260"></svg></div>
 <div class="hint">タブの数字をタップすると別の押さえ方に切り替え（固定）できます。BPMは演奏テンポに合わせてください（クリックなしの場合は最初の音が1拍目）。</div>
+<div class="panel"><div class="row">
+  <button id="btnPlay" class="primary">▶ 再生</button>
+  <label>音源<select id="psrc"><option value="synth">譜面（ギター合成音）</option><option value="audio">録音した音声</option></select></label>
+  <label>速さ<select id="pspd"><option value="1">1.0×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option></select></label>
+  <button id="btnSave">💾 保存</button>
+  <label>保存した演奏<select id="saved"><option value="">—</option></select></label>
+  <button id="btnLoad">読込</button><button id="btnDel">削除</button>
+</div><div id="pstat" class="hint"></div></div>
 <div class="row" style="margin:8px 0 24px">
   <button id="btnXml">MusicXML 保存</button><button id="btnTxt">ASCIIタブ コピー</button>
 </div>
