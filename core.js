@@ -206,16 +206,23 @@
   }
 
   /* ---------- chord naming ---------- */
-  const CH = [['', [0, 4, 7]], ['m', [0, 3, 7]], ['7', [0, 4, 7, 10]], ['maj7', [0, 4, 7, 11]], ['m7', [0, 3, 7, 10]], ['sus4', [0, 5, 7]], ['sus2', [0, 2, 7]],
-    ['dim', [0, 3, 6]], ['aug', [0, 4, 8]], ['6', [0, 4, 7, 9]], ['m6', [0, 3, 7, 9]], ['add9', [0, 2, 4, 7]], ['dim7', [0, 3, 6, 9]], ['m7b5', [0, 3, 6, 10]], ['7sus4', [0, 5, 7, 10]], ['5', [0, 7]]];
+  // [suffix, intervals, extension tones that must be clearly audible (otherwise they are probably just harmonics)]
+  const CH = [['', [0, 4, 7], []], ['m', [0, 3, 7], []], ['7', [0, 4, 7, 10], [10]], ['maj7', [0, 4, 7, 11], [11]], ['m7', [0, 3, 7, 10], [10]],
+    ['sus4', [0, 5, 7], []], ['sus2', [0, 2, 7], []], ['dim', [0, 3, 6], []], ['aug', [0, 4, 8], []], ['6', [0, 4, 7, 9], [9]], ['m6', [0, 3, 7, 9], [9]],
+    ['add9', [0, 2, 4, 7], [2]], ['madd9', [0, 2, 3, 7], [2]], ['dim7', [0, 3, 6, 9], [9]], ['m7b5', [0, 3, 6, 10], [10]], ['7sus4', [0, 5, 7, 10], [10]],
+    ['m(maj7)', [0, 3, 7, 11], [11]], ['9', [0, 4, 7, 10, 2], [10, 2]], ['maj9', [0, 4, 7, 11, 2], [11, 2]], ['m9', [0, 3, 7, 10, 2], [10, 2]],
+    ['6/9', [0, 4, 7, 9, 2], [9, 2]], ['7b9', [0, 4, 7, 10, 1], [10, 1]], ['7#9', [0, 4, 7, 10, 3], [10, 3]], ['7#5', [0, 4, 8, 10], [10, 8]],
+    ['7b5', [0, 4, 6, 10], [10, 6]], ['13', [0, 4, 7, 10, 9], [10, 9]], ['5', [0, 7], []]];
   function nameChord(midis) {
     const ms = [...new Set(midis)].sort((a, b) => a - b); if (ms.length < 2) return null;
     const pcs = new Set(ms.map((m) => m % 12)), bass = ms[0] % 12; let best = null;
     for (const r of pcs) for (const [q, iv] of CH) {
+      if (q === '5' && ms.length > 3) continue;
       const set = new Set(iv.map((i) => (r + i) % 12)); let hit = 0; set.forEach((p) => { if (pcs.has(p)) hit++; });
       const extra = [...pcs].filter((p) => !set.has(p)).length, miss = set.size - hit;
-      if (hit < Math.min(2, set.size) || (iv.length > 2 && miss > 1)) continue;
-      const score = hit * 2 - miss * 3 - extra * 2.5 + (r === bass ? 1.5 : 0) - (q === '5' ? 1 : 0) - iv.length * 0.05;
+      const fifthOmit = iv.length >= 5 && iv.includes(7) && !pcs.has((r + 7) % 12);
+      if (hit < Math.min(2, set.size) || (iv.length > 2 && miss - (fifthOmit ? 1 : 0) > 1)) continue;
+      const score = hit * 2 - (miss - (fifthOmit ? 1 : 0)) * 3 - (fifthOmit ? 0.5 : 0) - extra * 2.5 + (r === bass ? 1.5 : 0) - (q === '5' ? 1 : 0) - iv.length * 0.05;
       if (!best || score > best.score) best = { score, r, q };
     }
     if (!best) return null;
@@ -223,7 +230,6 @@
   }
 
   /* ---------- chord recognition from chroma + playable shape search ---------- */
-  const EXT = { add9: 2, '6': 9, m6: 9, '7': 10, maj7: 11, m7: 10, m7b5: 10, '7sus4': 10 };
   function chordFromAudio(buf, sr, o = {}) {
     const n = buf.length, mag = magSpectrum(buf);
     if (o.noise && o.noise.length) {
@@ -241,19 +247,26 @@
     const cm = Math.max(...chroma); if (cm <= 0) return null;
     const c = chroma.map((x) => x / cm);
     let best = null;
-    for (let r = 0; r < 12; r++) for (const [q, iv] of CH) {
-      if (q === '5' || q === 'dim7' || q === 'aug') continue;
-      const tones = iv.map((i) => (r + i) % 12), set = new Set(tones), ext = EXT[q];
+    for (let r = 0; r < 12; r++) for (const [q, iv, ext] of CH) {
+      if (q === '5') continue;
+      const tones = iv.map((i) => (r + i) % 12), set = new Set(tones), fifth = (r + 7) % 12, canOmit5 = iv.length >= 4 && iv.includes(7);
       let present = 0, miss = 0, extra = 0;
-      tones.forEach((t, k) => { present += Math.min(c[t], 1); if (c[t] < 0.22) miss++; if (ext != null && (t === (r + ext) % 12) && c[t] < 0.55) miss += 2; });   // 7ths/9ths are usually just harmonics unless clearly present
+      tones.forEach((t) => {
+        present += Math.min(c[t], 1);
+        if (c[t] < 0.22) miss += (t === fifth && canOmit5) ? 0.3 : 1;        // the 5th is often left out of 7th/9th chords
+        if (ext.some((e) => t === (r + e) % 12) && c[t] < 0.42) miss += 2;
+      });   // 7ths/9ths are usually just harmonics unless clearly present
       for (let p = 0; p < 12; p++) if (!set.has(p)) extra += c[p];
-      const score = present - 0.9 * extra - 1.6 * miss + 0.35 * c[r] - (iv.length > 3 ? 0.35 : 0);
+      const score = present - 0.9 * extra - 1.6 * miss + 0.35 * c[r] - (iv.length > 3 ? 0.35 : 0) - (iv.length > 4 ? 0.4 : 0);
       if (!best || score > best.score) best = { score, root: r, quality: q, tones, name: SHARP[r] + q };
     }
-    return best && best.score > 0.8 ? Object.assign(best, { chroma: c }) : null;
+    if (!best || best.score <= 0.8) return null;
+    const bi = CH.find((x) => x[0] === best.quality)[1];
+    best.optional = bi.length >= 4 && bi.includes(7) ? [(best.root + 7) % 12] : [];
+    return Object.assign(best, { chroma: c });
   }
   /* the most natural way to finger a chord: real guitar shapes (x32010, 022000, barre shapes...) */
-  function chordShape(tones, root, tuning, capo = 0, maxFret = 12, bassPc = root) {
+  function chordShape(tones, root, tuning, capo = 0, maxFret = 12, bassPc = root, optional = []) {
     const n = tuning.length, tset = new Set(tones), opts = [];
     for (let s = 0; s < n; s++) { const o = [-1]; for (let f = 0; f <= maxFret; f++) if (tset.has((tuning[s] + capo + f) % 12)) o.push(f); opts.push(o); }
     let best = null; const cur = new Array(n).fill(-1);
@@ -263,7 +276,7 @@
         if (played.length < Math.min(4, n - 1)) return;
         const lo = played[0].s, hi = played[played.length - 1].s;
         if (played.length !== hi - lo + 1) return;                                   // no muted strings in the middle
-        const have = new Set(played.map((x) => x.midi % 12)); if (!tones.every((t) => have.has(t))) return;
+        const have = new Set(played.map((x) => x.midi % 12)); if (!tones.every((t) => have.has(t) || optional.includes(t))) return;
         const sc = scoreAssign(played, n); if (sc.cost >= 50) return;
         const mnf = Math.min(...played.filter((x) => x.fret > 0).map((x) => x.fret).concat([99])); let cost = sc.cost - 0.35 * played.length + 0.3 * lo + (mnf < 99 ? 0.3 * mnf : 0);                        // prefer fuller voicings; muted bass strings cost a little
         if (played[0].midi % 12 !== bassPc) cost += 2.5;                             // bass should be the root (or the detected bass)

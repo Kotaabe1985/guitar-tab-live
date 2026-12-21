@@ -272,7 +272,7 @@ class Engine {
       const preW = p.s - n >= 0 ? this.win(p.s, n) : null;
       const res = GT.chordFromAudio(buf, sr, { pre: preW, preGain: 0.7, noise: this.quiet && this.quiet.map((q) => q.subarray(8192 - n)), noiseGain: 1.2 });
       if (!res) return;
-      const shape = GT.chordShape(res.tones, res.root, tuningMidi(), S.capo, 12); if (!shape) return;
+      const shape = GT.chordShape(res.tones, res.root, tuningMidi(), S.capo, 12, res.root, res.optional); if (!shape) return;
       const fr = shape.assign.filter((x) => x.fret > 0).map((x) => x.fret);
       const preset = { assign: shape.assign, cost: 0, pos: fr.length ? (Math.min(...fr) + Math.max(...fr)) / 2 : null };
       const ev = { t: p.t, notes: shape.assign.map((x) => x.midi), label: res.name, preset, peak: p.peak, offT: null };
