@@ -52,7 +52,8 @@ input[type=number]{width:64px}label{color:var(--dim);font-size:12px;display:flex
     <label>チューニング<select id="tuning"></select></label>
     <label>カポ<input id="capo" type="number" min="0" max="9" value="0"></label>
     <label>BPM<input id="bpm" type="number" min="40" max="220" value="90"></label>
-    <label>モード<select id="mode"><option value="mono">単音（メロディ）</option><option value="chord">コード（ストローク）</option><option value="auto">自動（実験）</option></select></label>
+    <label>モード<select id="mode"><option value="chord">コード（ストローク）</option><option value="mono">単音（メロディ）</option><option value="auto">自動（実験）</option></select></label>
+    <label>自動ゲイン<select id="agc"><option value="1">オン</option><option value="0">オフ</option></select></label>
     <label>入力ゲイン<input id="gain" type="range" min="1" max="30" value="10"></label>
     <label>感度<input id="sens" type="range" min="1" max="10" value="5"></label>
     <label>クリック<select id="metro"><option value="0">なし</option><option value="1">カウントイン+クリック</option></select></label>
@@ -627,7 +628,7 @@ function onLive(l) {
 /* ---------- audio engine ---------- */
 const WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(1024);this.i=0}process(i){const c=i[0]&&i[0][0];if(c){for(let k=0;k<c.length;k++){this.b[this.i++]=c[k];if(this.i===1024){this.port.postMessage(this.b.slice(0));this.i=0}}}return true}}registerProcessor('cap',P)`;
 class Engine {
-  constructor() { this.RING = 1 << 15; this.ring = new Float32Array(this.RING); this.total = 0; this.rmsHist = []; this.pending = null; this.lastOnset = -99; this.last = null; this.peak = 0; this.silent = 0; this.liveN = 0; }
+  constructor() { this.agcN = 0; this.RING = 1 << 15; this.ring = new Float32Array(this.RING); this.total = 0; this.rmsHist = []; this.pending = null; this.lastOnset = -99; this.last = null; this.peak = 0; this.silent = 0; this.liveN = 0; }
   async init() {
     this.ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
     await this.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
@@ -697,10 +698,19 @@ class Engine {
     fh.push(flux); if (fh.length > 12) fh.shift();
     window.__flux && window.__flux.push([+(start / sr).toFixed(2), +flux.toFixed(1), +rms.toFixed(4)]);
     const fthr = Math.max(12, fmean * 2.5 + 6);
-    const onset = $('mode').value !== 'mono' && rms > gate && flux > fthr && flux >= fprev && bi - this.lastOnset >= 4;
+    const onset = $('mode').value === 'auto' && rms > gate && flux > fthr && flux >= fprev && bi - this.lastOnset >= 4;
     if (this.pending && (onset || this.total >= this.pending.need)) this.analyze(onset ? start : Math.min(this.total, this.pending.need));
     if (onset) { this.lastOnset = bi; this.pending = { t: start / sr, s: start, need: start + Math.floor(($('mode').value === 'chord' ? 0.26 : 0.2) * sr), peak: rms }; }
-    if ((this.diagN = (this.diagN || 0) + 1) % 10 === 0) $('diag').textContent = `入力 ${rms.toFixed(3)} ／ ノイズ ${this.noise.toFixed(4)} ／ しきい値 ${gate.toFixed(3)}` + (this.lastR ? ` ／ 音の確かさ ${this.lastR.clarity.toFixed(2)}` : '');
+    if ((this.diagN = (this.diagN || 0) + 1) % 10 === 0) $('diag').textContent = `入力 ${rms.toFixed(3)} ／ ノイズ ${this.noise.toFixed(4)} ／ しきい値 ${gate.toFixed(3)}` + (this.agcMul ? ` ／ 自動ゲイン×${this.agcMul.toFixed(1)}` : '') + (this.lastR ? ` ／ 音の確かさ ${this.lastR.clarity.toFixed(2)}` : '');
+    // auto gain: if something is playing but weak, raise the input a little each second (and the other way round)
+    this.agcPeak = Math.max(rms, (this.agcPeak || 0) * 0.995);
+    if (this.gain && $('agc').value === '1' && ++this.agcN % 47 === 0) {
+      const p = this.agcPeak, m = this.agcMul || 1;
+      if (p < 0.04 && p > this.noise * 2.5 && m < 12) { this.agcMul = m * 1.35; this.noise *= 1.35; }
+      else if (p > 0.4 && m > 0.3) { this.agcMul = m / 1.5; this.noise /= 1.5; }
+      this.gain.gain.value = +$('gain').value / 2.5 * (this.agcMul || 1);
+    }
+    if ($('mode').value === 'chord' && this.total > 8192 && (this.chN = (this.chN || 0) + 1) % 4 === 0) this.trackChord(rms, gate, start);
     // live pitch (~every 2 blocks)
     if ((this.liveN++ & 1) === 0 && this.total > 4096) {
       if (rms > gate * 0.7) {
@@ -711,6 +721,34 @@ class Engine {
         if (r.clarity > 0.88 && r.freq > 70) onLive({ midi: GT.freqToMidi(r.freq), level: Math.min(1, rms * 4) });
         else onLive({ midi: null, level: Math.min(1, rms * 4) });
       } else if (++this.silent > 6) onLive({ midi: null, level: rms * 4 });
+    }
+  }
+  trackChord(rms, gate, start) {
+    const sr = this.sr, T = this.ck || (this.ck = { lab: null, n: 0, commit: null, minSince: 1, since: 0, quiet: 0, prev: 0, hold: 0, onsetT: 0 });
+    const prev = T.prev; T.prev = rms;
+    if (rms <= gate) {
+      if (++T.quiet >= 3) { T.lab = null; T.n = 0; if (T.commit) { if (this.last && this.last.offT == null) this.last.offT = start / sr; T.commit = null; } this.chordLive && (this.chordLive = null); }
+      return;
+    }
+    T.quiet = 0;
+    if (rms > prev * 1.8 && rms > gate * 1.5) { T.hold = 4; T.onsetT = start / sr; T.n = 0; T.minSince = Math.min(T.minSince, prev); }   // fresh strum: wait until the window no longer contains the previous chord
+    if (T.hold > 0) { T.hold--; return; }
+    const res = GT.chordFromAudio(this.win(this.total, 8192), sr, { noise: this.quiet, noiseGain: 1.2 });
+    T.since++; T.minSince = Math.min(T.minSince, rms);
+    if (!res) { T.n = 0; $('diag').dataset.chord = '—'; return; }
+    $('note').textContent = res.name; $('note').style.fontSize = res.name.length > 4 ? '58px' : '';
+    if (res.name === T.lab) T.n++; else { T.lab = res.name; T.n = 1; }
+    const replucked = T.commit && T.commit.name === res.name && T.since >= 6 && rms > T.minSince * 2.2;
+    if (T.n >= 3 && (!T.commit || T.commit.name !== res.name || replucked)) {
+      const shape = GT.chordShape(res.tones, res.root, tuningMidi(), S.capo, 12, res.root, res.optional); if (!shape) return;
+      const fr = shape.assign.filter((x) => x.fret > 0).map((x) => x.fret);
+      const preset = { assign: shape.assign, cost: 0, pos: fr.length ? (Math.min(...fr) + Math.max(...fr)) / 2 : null };
+      const ev = { t: Math.max(0, T.onsetT || start / sr - 0.3), notes: shape.assign.map((x) => x.midi), label: res.name, preset, peak: rms, offT: null };
+      if (T.commit && T.commit.name !== res.name && start / sr - T.commit.t < 0.8 && this.last && this.last.preset) {   // the first guess was mixed with the previous chord: correct it in place
+        Object.assign(this.last, { notes: shape.assign.map((x) => x.midi), label: res.name, preset, chosen: preset, cands: [preset] });
+        T.commit = { name: res.name, t: start / sr }; renderAll(); return;
+      }
+      T.commit = { name: res.name, t: start / sr }; T.since = 0; T.minSince = rms; this.last = ev; onEvent(ev);
     }
   }
   track(r, rms, gate, start) {
@@ -796,7 +834,7 @@ function stop() {
   $('btnStart').textContent = '● マイク開始'; $('btnStart').classList.remove('rec'); $('status').textContent = '停止しました。保存・コピーできます';
   renderScore();
 }
-$('gain').oninput = () => { if (S.engine && S.engine.gain) S.engine.gain.gain.value = +$('gain').value / 2.5; };
+$('gain').oninput = () => { if (S.engine && S.engine.gain) S.engine.gain.gain.value = +$('gain').value / 2.5 * (S.engine.agcMul || 1); };
 $('btnStart').onclick = () => begin('mic');
 $('btnDemo').onclick = () => begin('demo');
 $('btnClear').onclick = () => { S.events = []; S.t0 = null; S.nextId = 1; renderScore(); drawFretboard([]); $('note').textContent = '–'; };
