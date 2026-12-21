@@ -109,6 +109,22 @@ function cycle(id) {
 /* ---------- event handling ---------- */
 function addEvent(ev) {
   if (S.t0 == null) S.t0 = ev.t;
+  // a new note while the previous one is still ringing: treat them together as a chord
+  const prevEv = S.events[S.events.length - 1];
+  if (ev.merge && prevEv && !prevEv.preset && prevEv.offT == null && ev.notes.some((m) => !prevEv.notes.includes(m))) {
+    const add = ev.notes.filter((m) => !prevEv.notes.includes(m));
+    prevEv.notes = prevEv.notes.concat(add).sort((x, y) => x - y); prevEv.merged = true;
+    prevEv.cands = GT.candidates(prevEv.notes, tuningMidi(), S.capo, S.maxFret);
+    while (prevEv.notes.length > 1 && (!prevEv.cands.length || prevEv.cands[0].cost >= 50)) { prevEv.notes.splice(prevEv.notes.indexOf(add[add.length - 1]), 1); prevEv.cands = GT.candidates(prevEv.notes, tuningMidi(), S.capo, S.maxFret); if (prevEv.notes.length < 2) break; }
+    prevEv.locked = false; prevEv.label = null;
+    const info = prevEv.notes.length >= 3 ? GT.chordInfo(prevEv.notes) : null;
+    if (info) {   // several notes sounding together: show a playable chord shape that contains them
+      prevEv.label = info.name;
+      const shape = GT.chordShape(info.tones, info.root, tuningMidi(), S.capo, 12, info.bass, info.optional, prevEv.notes);
+      if (shape) { const fr = shape.assign.filter((x) => x.fret > 0).map((x) => x.fret); prevEv.preset = { assign: shape.assign, cost: 0, pos: fr.length ? (Math.min(...fr) + Math.max(...fr)) / 2 : null }; prevEv.cands = [prevEv.preset]; prevEv.chosen = prevEv.preset; prevEv.locked = true; prevEv.notes = shape.assign.map((x) => x.midi); renderAll(true); return; }
+    }
+    GT.solve(S.events, 24); renderAll(true); return;
+  }
   ev.id = S.nextId++;
   if (ev.preset) { ev.cands = [ev.preset]; ev.chosen = ev.preset; ev.locked = true; S.events.push(ev); renderAll(true); return; }
   ev.cands = GT.candidates(ev.notes, tuningMidi(), S.capo, S.maxFret);
@@ -228,7 +244,7 @@ class Engine {
     fh.push(flux); if (fh.length > 12) fh.shift();
     window.__flux && window.__flux.push([+(start / sr).toFixed(2), +flux.toFixed(1), +rms.toFixed(4)]);
     const fthr = Math.max(12, fmean * 2.5 + 6);
-    const onset = $('mode').value === 'auto' && rms > gate && flux > fthr && flux >= fprev && bi - this.lastOnset >= 4;
+    const onset = false && rms > gate && flux > fthr && flux >= fprev && bi - this.lastOnset >= 4;
     if (this.pending && (onset || this.total >= this.pending.need)) this.analyze(onset ? start : Math.min(this.total, this.pending.need));
     if (onset) { this.lastOnset = bi; this.pending = { t: start / sr, s: start, need: start + Math.floor(($('mode').value === 'chord' ? 0.26 : 0.2) * sr), peak: rms }; }
     if ((this.diagN = (this.diagN || 0) + 1) % 10 === 0) $('diag').textContent = `入力 ${rms.toFixed(3)} ／ ノイズ ${this.noise.toFixed(4)} ／ しきい値 ${gate.toFixed(3)}` + (this.agcMul ? ` ／ 自動ゲイン×${this.agcMul.toFixed(1)}` : '') + (this.lastR ? ` ／ 音の確かさ ${this.lastR.clarity.toFixed(2)}` : '');
@@ -246,12 +262,19 @@ class Engine {
       if (rms > gate * 0.7) {
         this.silent = 0;
         const r = GT.mpm(this.win(this.total, 4096), sr);
-        if ($('mode').value === 'mono') this.track(r, rms, gate, start);
+        if ($('mode').value !== 'chord') this.track(r, rms, gate, start);
         this.lastR = r;
         if (r.clarity > 0.88 && r.freq > 70) onLive({ midi: GT.freqToMidi(r.freq), level: Math.min(1, rms * 4) });
         else onLive({ midi: null, level: Math.min(1, rms * 4) });
       } else if (++this.silent > 6) onLive({ midi: null, level: rms * 4 });
     }
+  }
+  shapeFor(res) {   // fingering that matches the pitches really heard, not just the chord name
+    const T = tuningMidi(), win = this.win(this.total, 8192);
+    const heard = GT.polyDetect(win, this.sr, { rel: 0.3, abs: 0.8, peakThr: 0.15, noise: this.quiet, noiseGain: 1.1, minMidi: Math.min(...T) + S.capo, maxMidi: Math.max(...T) + S.capo + 12 })
+      .map((x) => x.midi).filter((m) => res.tones.includes(m % 12));
+    const low = heard.length ? Math.min(...heard) % 12 : res.root;
+    return GT.chordShape(res.tones, res.root, T, S.capo, 12, res.tones.includes(low) ? low : res.root, res.optional, heard);
   }
   trackChord(rms, gate, start) {
     const sr = this.sr, T = this.ck || (this.ck = { lab: null, n: 0, commit: null, minSince: 1, since: 0, quiet: 0, prev: 0, hold: 0, onsetT: 0 });
@@ -270,7 +293,7 @@ class Engine {
     if (res.name === T.lab) T.n++; else { T.lab = res.name; T.n = 1; }
     const replucked = T.commit && T.commit.name === res.name && T.since >= 6 && rms > T.minSince * 2.2;
     if (T.n >= 3 && (!T.commit || T.commit.name !== res.name || replucked)) {
-      const shape = GT.chordShape(res.tones, res.root, tuningMidi(), S.capo, 12, res.root, res.optional); if (!shape) return;
+      const shape = this.shapeFor(res); if (!shape) return;
       const fr = shape.assign.filter((x) => x.fret > 0).map((x) => x.fret);
       const preset = { assign: shape.assign, cost: 0, pos: fr.length ? (Math.min(...fr) + Math.max(...fr)) / 2 : null };
       const ev = { t: Math.max(0, T.onsetT || start / sr - 0.3), notes: shape.assign.map((x) => x.midi), label: res.name, preset, peak: rms, offT: null };
@@ -290,7 +313,12 @@ class Engine {
     if (m == null) { if (rms <= gate && ++T.sil >= 3 && T.cur) { if (this.last && this.last.offT == null) this.last.offT = start / sr; T.cur = null; } return; }
     T.sil = 0;
     const l3 = T.frames.slice(-3); if (l3.length < 3 || !l3.every((x) => x.m === m)) return;
-    const emit = () => { const ev = { t: l3[0].t, notes: [m], scores: [1], peak: rms, offT: null }; this.last = ev; T.minSince = rms; T.since = 0; onEvent(ev); };
+    const emit = () => {
+      const ringing = $('mode').value === 'auto' && this.last && this.last.offT == null && start / sr - this.last.t < 2 && rms > this.last.peak * 0.25;   // previous note still sounding → same chord
+      const ev = { t: l3[0].t, notes: [m], scores: [1], peak: rms, offT: null, merge: !!ringing };
+      if (ringing && !this.last.notes.includes(m)) this.last.peak = Math.max(this.last.peak, rms); else this.last = ev;
+      T.minSince = rms; T.since = 0; onEvent(ev);
+    };
     if (!T.cur || T.cur.midi !== m) {
       // while the previous note is fading, pitch estimates wobble (octave jumps): don't turn those into notes
       if (T.cur && rms < T.cur.peak * 0.5 && rms <= prev * 1.25) return;

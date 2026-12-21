@@ -213,7 +213,8 @@
     ['m(maj7)', [0, 3, 7, 11], [11]], ['9', [0, 4, 7, 10, 2], [10, 2]], ['maj9', [0, 4, 7, 11, 2], [11, 2]], ['m9', [0, 3, 7, 10, 2], [10, 2]],
     ['6/9', [0, 4, 7, 9, 2], [9, 2]], ['7b9', [0, 4, 7, 10, 1], [10, 1]], ['7#9', [0, 4, 7, 10, 3], [10, 3]], ['7#5', [0, 4, 8, 10], [10, 8]],
     ['7b5', [0, 4, 6, 10], [10, 6]], ['13', [0, 4, 7, 10, 9], [10, 9]], ['5', [0, 7], []]];
-  function nameChord(midis) {
+  function nameChord(midis) { const i = chordInfo(midis); return i && i.name; }
+  function chordInfo(midis) {
     const ms = [...new Set(midis)].sort((a, b) => a - b); if (ms.length < 2) return null;
     const pcs = new Set(ms.map((m) => m % 12)), bass = ms[0] % 12; let best = null;
     for (const r of pcs) for (const [q, iv] of CH) {
@@ -226,7 +227,8 @@
       if (!best || score > best.score) best = { score, r, q };
     }
     if (!best) return null;
-    return SHARP[best.r] + best.q + (best.r !== bass ? '/' + SHARP[bass] : '');
+    const iv = CH.find((x) => x[0] === best.q)[1];
+    return { name: SHARP[best.r] + best.q + (best.r !== bass ? '/' + SHARP[bass] : ''), root: best.r, bass, tones: iv.map((i) => (best.r + i) % 12), optional: iv.length >= 4 && iv.includes(7) ? [(best.r + 7) % 12] : [] };
   }
 
   /* ---------- chord recognition from chroma + playable shape search ---------- */
@@ -266,7 +268,8 @@
     return Object.assign(best, { chroma: c });
   }
   /* the most natural way to finger a chord: real guitar shapes (x32010, 022000, barre shapes...) */
-  function chordShape(tones, root, tuning, capo = 0, maxFret = 12, bassPc = root, optional = []) {
+  function chordShape(tones, root, tuning, capo = 0, maxFret = 12, bassPc = root, optional = [], heard = []) {
+    const hs = new Set(heard), useHeard = heard.length >= 2;
     const n = tuning.length, tset = new Set(tones), opts = [];
     for (let s = 0; s < n; s++) { const o = [-1]; for (let f = 0; f <= maxFret; f++) if (tset.has((tuning[s] + capo + f) % 12)) o.push(f); opts.push(o); }
     let best = null; const cur = new Array(n).fill(-1);
@@ -281,6 +284,12 @@
         const mnf = Math.min(...played.filter((x) => x.fret > 0).map((x) => x.fret).concat([99])); let cost = sc.cost - 0.35 * played.length + 0.3 * lo + (mnf < 99 ? 0.3 * mnf : 0);                        // prefer fuller voicings; muted bass strings cost a little
         if (played[0].midi % 12 !== bassPc) cost += 2.5;                             // bass should be the root (or the detected bass)
         cost += 0.02 * Math.abs((sc.pos == null ? 0 : sc.pos) - 3);
+        if (useHeard) {                                                              // follow what is actually sounding (pitch and octave)
+          const seen = new Set(); let m = 0, dup = 0;
+          played.forEach((x) => { if (!hs.has(x.midi)) return; if (seen.has(x.midi)) dup++; else { seen.add(x.midi); m++; } });
+          cost -= 0.7 * m; cost += 0.35 * (played.length - m - dup) + 0.3 * dup;
+          cost += 0.25 * heard.filter((h) => !played.some((x) => x.midi === h)).length;
+        }
         if (!best || cost < best.cost) best = { cost, assign: sc.assign };
         return;
       }
@@ -397,5 +406,5 @@
     return out;
   }
 
-  return { chordFromAudio, chordShape, nameChord, TUNINGS, noteName, midiToFreq, freqToMidi, mpm, polyDetect, candidates, solve, trans, buildScore, asciiTab, musicXML, synth, magSpectrum };
+  return { chordInfo, chordFromAudio, chordShape, nameChord, TUNINGS, noteName, midiToFreq, freqToMidi, mpm, polyDetect, candidates, solve, trans, buildScore, asciiTab, musicXML, synth, magSpectrum };
 });
