@@ -40,7 +40,7 @@ function renderScore() {
   if (S.t0 == null) { svg.setAttribute('width', 360); el(svg, 'text', { x: 20, y: 130, fill: '#8a7a68', 'font-size': 14 }, '演奏するとここに楽譜とタブ譜が流れます'); return; }
   const measures = GT.buildScore(S.events, { bpm: S.bpm, t0: S.t0 });
   const slotW = 21, mPad = 12, left = 58, mW = 16 * slotW + mPad * 2;
-  const top = 38, ls = 8, bot = top + 4 * ls, tabTop = bot + 70, tls = 12;
+  const top = 46, ls = 8, bot = top + 4 * ls, tabTop = bot + 70, tls = 12;
   const W = left + measures.length * mW + 30; svg.setAttribute('width', W); svg.setAttribute('height', tabTop + 5 * tls + 34);
   const ink = '#1c1712', n = tuningMidi().length;
   for (let i = 0; i < 5; i++) el(svg, 'line', { x1: 8, x2: W - 14, y1: top + i * ls, y2: top + i * ls, stroke: ink, 'stroke-width': 1 });
@@ -60,6 +60,8 @@ function renderScore() {
       const x = x0 + mPad + it.start * slotW + 12, cur = it.id === lastId;
       const col = cur ? '#d9650a' : ink;
       if (it.kind === 'rest') { drawRest(svg, x, top, ls, it.dur, ink); return; }
+      const cn = it.notes.length > 1 ? GT.nameChord(it.notes.map((q) => q.midi)) : null;
+      if (cn) el(svg, 'text', { x: x - 6, y: top - 12, 'font-size': 17, 'font-weight': 700, fill: cur ? '#d9650a' : '#1c1712', 'font-family': '-apple-system,sans-serif' }, cn);
       const heads = it.notes.map((a) => ({ idx: stIdx(a.midi), acc: ACC[(a.midi + 12) % 12], a })).sort((p, q) => p.idx - q.idx);
       let prev = -9, disp = false;
       heads.forEach((h) => { h.dx = (h.idx - prev === 1 && !disp) ? 9 : 0; disp = h.dx > 0; prev = h.idx; });
@@ -132,7 +134,9 @@ function renderAll(focusLast) {
 }
 function showPos(assign, notes) {
   const names = notes.map(GT.noteName).join(' ');
-  $('note').textContent = notes.length > 1 ? '♪×' + notes.length : GT.noteName(notes[0]);
+  const ch = notes.length > 1 ? GT.nameChord(notes) : null;
+  $('note').textContent = notes.length > 1 ? (ch || '♪×' + notes.length) : GT.noteName(notes[0]);
+  $('note').style.fontSize = (ch && ch.length > 4) ? '58px' : '';
   $('pos').innerHTML = assign.map((a) => `<b>${6 - a.s + (tuningMidi().length - 6)}弦</b> ${a.fret}F`).join(' / ') + `<br><span style="color:var(--dim);font-size:12px">${names}</span>`;
 }
 function onLive(l) {
@@ -146,7 +150,7 @@ function onLive(l) {
   let best = c[0];
   if (S.lastHand != null) best = c.map((x) => ({ x, v: x.cost + (x.pos != null ? 0.45 * Math.abs(x.pos - S.lastHand) : 0) })).sort((a, b) => a.v - b.v)[0].x;
   drawFretboard(best.assign, c.map((x) => x.assign[0]));
-  $('note').textContent = GT.noteName(m);
+  $('note').textContent = GT.noteName(m); $('note').style.fontSize = '';
   $('pos').innerHTML = `<b>${6 - best.assign[0].s}弦</b> ${best.assign[0].fret}F <span style="color:var(--dim);font-size:12px">${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢</span>`;
 }
 

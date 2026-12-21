@@ -15,8 +15,8 @@ body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,"
 h1{font-size:17px;margin:10px 0 2px;letter-spacing:.05em}h1 small{color:var(--dim);font-weight:400;font-size:12px;margin-left:6px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px;margin:10px 0}
 .live{display:flex;align-items:center;gap:14px}
-#note{font-size:46px;font-weight:700;min-width:110px;color:var(--acc);font-variant-numeric:tabular-nums}
-#pos{font-size:15px}#pos b{color:var(--acc2)}
+#note{font-size:76px;line-height:1;font-weight:800;min-width:150px;letter-spacing:-.02em;color:var(--acc);font-variant-numeric:tabular-nums}
+#pos{font-size:17px}#pos b{color:var(--acc2)}
 .meter{height:6px;background:#0003;border-radius:3px;overflow:hidden;margin-top:6px;width:170px}.meter i{display:block;height:100%;width:0;background:var(--acc2)}
 #cents{position:relative;height:6px;background:#0003;border-radius:3px;margin-top:6px;width:170px}#cents i{position:absolute;top:-3px;width:3px;height:12px;background:var(--acc);left:50%}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -267,6 +267,23 @@ input[type=number]{width:64px}label{color:var(--dim);font-size:12px;display:flex
     }
   }
 
+  /* ---------- chord naming ---------- */
+  const CH = [['', [0, 4, 7]], ['m', [0, 3, 7]], ['7', [0, 4, 7, 10]], ['maj7', [0, 4, 7, 11]], ['m7', [0, 3, 7, 10]], ['sus4', [0, 5, 7]], ['sus2', [0, 2, 7]],
+    ['dim', [0, 3, 6]], ['aug', [0, 4, 8]], ['6', [0, 4, 7, 9]], ['m6', [0, 3, 7, 9]], ['add9', [0, 2, 4, 7]], ['dim7', [0, 3, 6, 9]], ['m7b5', [0, 3, 6, 10]], ['7sus4', [0, 5, 7, 10]], ['5', [0, 7]]];
+  function nameChord(midis) {
+    const ms = [...new Set(midis)].sort((a, b) => a - b); if (ms.length < 2) return null;
+    const pcs = new Set(ms.map((m) => m % 12)), bass = ms[0] % 12; let best = null;
+    for (const r of pcs) for (const [q, iv] of CH) {
+      const set = new Set(iv.map((i) => (r + i) % 12)); let hit = 0; set.forEach((p) => { if (pcs.has(p)) hit++; });
+      const extra = [...pcs].filter((p) => !set.has(p)).length, miss = set.size - hit;
+      if (hit < Math.min(2, set.size) || (iv.length > 2 && miss > 1)) continue;
+      const score = hit * 2 - miss * 3 - extra * 2.5 + (r === bass ? 1.5 : 0) - (q === '5' ? 1 : 0) - iv.length * 0.05;
+      if (!best || score > best.score) best = { score, r, q };
+    }
+    if (!best) return null;
+    return SHARP[best.r] + best.q + (best.r !== bass ? '/' + SHARP[bass] : '');
+  }
+
   /* ---------- quantise to measures ---------- */
   const ALLOWED = [16, 12, 8, 6, 4, 3, 2, 1];
   function buildScore(events, { bpm, t0, spm = 16 }) {
@@ -374,7 +391,7 @@ input[type=number]{width:64px}label{color:var(--dim);font-size:12px;display:flex
     return out;
   }
 
-  return { TUNINGS, noteName, midiToFreq, freqToMidi, mpm, polyDetect, candidates, solve, trans, buildScore, asciiTab, musicXML, synth, magSpectrum };
+  return { nameChord, TUNINGS, noteName, midiToFreq, freqToMidi, mpm, polyDetect, candidates, solve, trans, buildScore, asciiTab, musicXML, synth, magSpectrum };
 });
 </script>
 <script>(() => {
@@ -419,7 +436,7 @@ function renderScore() {
   if (S.t0 == null) { svg.setAttribute('width', 360); el(svg, 'text', { x: 20, y: 130, fill: '#8a7a68', 'font-size': 14 }, '演奏するとここに楽譜とタブ譜が流れます'); return; }
   const measures = GT.buildScore(S.events, { bpm: S.bpm, t0: S.t0 });
   const slotW = 21, mPad = 12, left = 58, mW = 16 * slotW + mPad * 2;
-  const top = 38, ls = 8, bot = top + 4 * ls, tabTop = bot + 70, tls = 12;
+  const top = 46, ls = 8, bot = top + 4 * ls, tabTop = bot + 70, tls = 12;
   const W = left + measures.length * mW + 30; svg.setAttribute('width', W); svg.setAttribute('height', tabTop + 5 * tls + 34);
   const ink = '#1c1712', n = tuningMidi().length;
   for (let i = 0; i < 5; i++) el(svg, 'line', { x1: 8, x2: W - 14, y1: top + i * ls, y2: top + i * ls, stroke: ink, 'stroke-width': 1 });
@@ -439,6 +456,8 @@ function renderScore() {
       const x = x0 + mPad + it.start * slotW + 12, cur = it.id === lastId;
       const col = cur ? '#d9650a' : ink;
       if (it.kind === 'rest') { drawRest(svg, x, top, ls, it.dur, ink); return; }
+      const cn = it.notes.length > 1 ? GT.nameChord(it.notes.map((q) => q.midi)) : null;
+      if (cn) el(svg, 'text', { x: x - 6, y: top - 12, 'font-size': 17, 'font-weight': 700, fill: cur ? '#d9650a' : '#1c1712', 'font-family': '-apple-system,sans-serif' }, cn);
       const heads = it.notes.map((a) => ({ idx: stIdx(a.midi), acc: ACC[(a.midi + 12) % 12], a })).sort((p, q) => p.idx - q.idx);
       let prev = -9, disp = false;
       heads.forEach((h) => { h.dx = (h.idx - prev === 1 && !disp) ? 9 : 0; disp = h.dx > 0; prev = h.idx; });
@@ -511,7 +530,9 @@ function renderAll(focusLast) {
 }
 function showPos(assign, notes) {
   const names = notes.map(GT.noteName).join(' ');
-  $('note').textContent = notes.length > 1 ? '♪×' + notes.length : GT.noteName(notes[0]);
+  const ch = notes.length > 1 ? GT.nameChord(notes) : null;
+  $('note').textContent = notes.length > 1 ? (ch || '♪×' + notes.length) : GT.noteName(notes[0]);
+  $('note').style.fontSize = (ch && ch.length > 4) ? '58px' : '';
   $('pos').innerHTML = assign.map((a) => `<b>${6 - a.s + (tuningMidi().length - 6)}弦</b> ${a.fret}F`).join(' / ') + `<br><span style="color:var(--dim);font-size:12px">${names}</span>`;
 }
 function onLive(l) {
@@ -525,7 +546,7 @@ function onLive(l) {
   let best = c[0];
   if (S.lastHand != null) best = c.map((x) => ({ x, v: x.cost + (x.pos != null ? 0.45 * Math.abs(x.pos - S.lastHand) : 0) })).sort((a, b) => a.v - b.v)[0].x;
   drawFretboard(best.assign, c.map((x) => x.assign[0]));
-  $('note').textContent = GT.noteName(m);
+  $('note').textContent = GT.noteName(m); $('note').style.fontSize = '';
   $('pos').innerHTML = `<b>${6 - best.assign[0].s}弦</b> ${best.assign[0].fret}F <span style="color:var(--dim);font-size:12px">${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢</span>`;
 }
 

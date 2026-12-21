@@ -201,6 +201,23 @@
     }
   }
 
+  /* ---------- chord naming ---------- */
+  const CH = [['', [0, 4, 7]], ['m', [0, 3, 7]], ['7', [0, 4, 7, 10]], ['maj7', [0, 4, 7, 11]], ['m7', [0, 3, 7, 10]], ['sus4', [0, 5, 7]], ['sus2', [0, 2, 7]],
+    ['dim', [0, 3, 6]], ['aug', [0, 4, 8]], ['6', [0, 4, 7, 9]], ['m6', [0, 3, 7, 9]], ['add9', [0, 2, 4, 7]], ['dim7', [0, 3, 6, 9]], ['m7b5', [0, 3, 6, 10]], ['7sus4', [0, 5, 7, 10]], ['5', [0, 7]]];
+  function nameChord(midis) {
+    const ms = [...new Set(midis)].sort((a, b) => a - b); if (ms.length < 2) return null;
+    const pcs = new Set(ms.map((m) => m % 12)), bass = ms[0] % 12; let best = null;
+    for (const r of pcs) for (const [q, iv] of CH) {
+      const set = new Set(iv.map((i) => (r + i) % 12)); let hit = 0; set.forEach((p) => { if (pcs.has(p)) hit++; });
+      const extra = [...pcs].filter((p) => !set.has(p)).length, miss = set.size - hit;
+      if (hit < Math.min(2, set.size) || (iv.length > 2 && miss > 1)) continue;
+      const score = hit * 2 - miss * 3 - extra * 2.5 + (r === bass ? 1.5 : 0) - (q === '5' ? 1 : 0) - iv.length * 0.05;
+      if (!best || score > best.score) best = { score, r, q };
+    }
+    if (!best) return null;
+    return SHARP[best.r] + best.q + (best.r !== bass ? '/' + SHARP[bass] : '');
+  }
+
   /* ---------- quantise to measures ---------- */
   const ALLOWED = [16, 12, 8, 6, 4, 3, 2, 1];
   function buildScore(events, { bpm, t0, spm = 16 }) {
@@ -308,5 +325,5 @@
     return out;
   }
 
-  return { TUNINGS, noteName, midiToFreq, freqToMidi, mpm, polyDetect, candidates, solve, trans, buildScore, asciiTab, musicXML, synth, magSpectrum };
+  return { nameChord, TUNINGS, noteName, midiToFreq, freqToMidi, mpm, polyDetect, candidates, solve, trans, buildScore, asciiTab, musicXML, synth, magSpectrum };
 });
