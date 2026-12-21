@@ -165,7 +165,7 @@ class Engine {
   }
   async mic() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
-    this.stream = stream; this.ctx.createMediaStreamSource(stream).connect(this.node);
+    this.stream = stream; this.gain = this.ctx.createGain(); this.gain.gain.value = +$('gain').value; this.ctx.createMediaStreamSource(stream).connect(this.gain).connect(this.node);
   }
   demo() {
     const sr = this.sr, bpm = 100, sd = 60 / bpm, E = sd / 2, t = 0.6, L = [];
@@ -185,7 +185,7 @@ class Engine {
     for (let i = 0; i < b.length; i++) this.ring[(this.total + i) & (this.RING - 1)] = b[i];
     const start = this.total; this.total += b.length;
     let e = 0; for (let i = 0; i < b.length; i++) e += b[i] * b[i];
-    const rms = Math.sqrt(e / b.length), sr = this.sr, gate = 0.0035 * Math.pow(1.45, +$('sens').value ? (10 - +$('sens').value) : 5);
+    const rms = Math.sqrt(e / b.length), sr = this.sr, gate = 0.0025 * Math.pow(1.45, +$('sens').value ? (10 - +$('sens').value) : 5);
     const prev = this.rmsHist.length ? this.rmsHist.reduce((a, c) => a + c, 0) / this.rmsHist.length : 0;
     this.rmsHist.push(rms); if (this.rmsHist.length > 3) this.rmsHist.shift();
     const bi = this.total / 1024;
@@ -211,9 +211,9 @@ class Engine {
       if (rms > gate * 0.7) {
         this.silent = 0;
         const r = GT.mpm(this.win(this.total, 4096), sr);
-        if (r.clarity > 0.88 && r.freq > 70) onLive({ midi: GT.freqToMidi(r.freq), level: Math.min(1, rms * 6) });
-        else onLive({ midi: null, level: Math.min(1, rms * 6) });
-      } else if (++this.silent > 6) onLive({ midi: null, level: rms * 6 });
+        if (r.clarity > 0.88 && r.freq > 70) onLive({ midi: GT.freqToMidi(r.freq), level: Math.min(1, rms * 4) });
+        else onLive({ midi: null, level: Math.min(1, rms * 4) });
+      } else if (++this.silent > 6) onLive({ midi: null, level: rms * 4 });
     }
   }
   analyze(end) {
@@ -269,6 +269,7 @@ function stop() {
   $('btnStart').textContent = '● マイク開始'; $('btnStart').classList.remove('rec'); $('status').textContent = '停止しました。保存・コピーできます';
   renderScore();
 }
+$('gain').oninput = () => { if (S.engine && S.engine.gain) S.engine.gain.gain.value = +$('gain').value; };
 $('btnStart').onclick = () => begin('mic');
 $('btnDemo').onclick = () => begin('demo');
 $('btnClear').onclick = () => { S.events = []; S.t0 = null; S.nextId = 1; renderScore(); drawFretboard([]); $('note').textContent = '–'; };
