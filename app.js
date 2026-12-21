@@ -169,7 +169,11 @@ class Engine {
   }
   async mic() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
-    this.stream = stream; this.gain = this.ctx.createGain(); this.gain.gain.value = +$('gain').value; this.ctx.createMediaStreamSource(stream).connect(this.gain).connect(this.node);
+    this.stream = stream; this.gain = this.ctx.createGain(); this.gain.gain.value = +$('gain').value / 2.5;
+    const hp = this.ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 75; hp.Q.value = 0.8;
+    const hp2 = this.ctx.createBiquadFilter(); hp2.type = 'highpass'; hp2.frequency.value = 75; hp2.Q.value = 0.8;
+    const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 5500;
+    this.ctx.createMediaStreamSource(stream).connect(hp).connect(hp2).connect(lp).connect(this.gain).connect(this.node);
   }
   demo() {
     const sr = this.sr, bpm = 100, sd = 60 / bpm, E = sd / 2, t = 0.6, L = [];
@@ -178,8 +182,13 @@ class Engine {
     const m3 = t + 8 * sd; [64, 67, 69, 67, 64, 62, 60, 62].forEach((m, i) => L.push({ t: m3 + i * E, midis: [m], dur: 0.6 }));
     const m4 = t + 12 * sd; L.push({ t: m4, midis: [40, 47, 52, 55, 59, 64], strum: 0.012, dur: 3 });
     const data = GT.synth(L, sr, t + 17 * sd);
+    const nz = window.__demoNoise || 0;   // test hook: add white noise + 50Hz hum + rumble
+    if (nz) for (let i = 0; i < data.length; i++) data[i] += nz * ((Math.random() * 2 - 1) * 1.7 + 0.8 * Math.sin(2 * Math.PI * 50 * i / sr) + 0.6 * Math.sin(2 * Math.PI * 7 * i / sr));
     const buf = this.ctx.createBuffer(1, data.length, sr); buf.copyToChannel(data, 0);
-    const src = this.ctx.createBufferSource(); src.buffer = buf; src.connect(this.node);
+    const src = this.ctx.createBufferSource(); src.buffer = buf;
+    const dhp = this.ctx.createBiquadFilter(); dhp.type = 'highpass'; dhp.frequency.value = 75; dhp.Q.value = 0.8;
+    const dhp2 = this.ctx.createBiquadFilter(); dhp2.type = 'highpass'; dhp2.frequency.value = 75; dhp2.Q.value = 0.8;
+    src.connect(dhp).connect(dhp2).connect(this.node);
     const g = this.ctx.createGain(); g.gain.value = 0.8; src.connect(g).connect(this.ctx.destination);
     src.start(); this.src = src; return { bpm };
   }
@@ -189,10 +198,16 @@ class Engine {
     for (let i = 0; i < b.length; i++) this.ring[(this.total + i) & (this.RING - 1)] = b[i];
     const start = this.total; this.total += b.length;
     let e = 0; for (let i = 0; i < b.length; i++) e += b[i] * b[i];
-    const rms = Math.sqrt(e / b.length), sr = this.sr, gate = 0.0025 * Math.pow(1.45, +$('sens').value ? (10 - +$('sens').value) : 5);
+    const rms = Math.sqrt(e / b.length), sr = this.sr;
+    this.noise = this.noise == null ? rms : Math.min(rms, this.noise * 1.004 + 1e-6);     // floor follows the quietest recent blocks
+    const gate = Math.max(this.noise * 4, 0.003 * Math.pow(1.35, 5 - +$('sens').value));
     const prev = this.rmsHist.length ? this.rmsHist.reduce((a, c) => a + c, 0) / this.rmsHist.length : 0;
     this.rmsHist.push(rms); if (this.rmsHist.length > 3) this.rmsHist.shift();
     const bi = this.total / 1024;
+    // remember what 'silence' looks like (two most recent quiet 8192-sample windows)
+    if (rms < this.noise * 1.6 + 1e-4 && start - (this.lastNoiseAt || -99999) > 8192 && this.total > 9000) {
+      this.lastNoiseAt = start; (this.quiet || (this.quiet = [])).push(this.win(this.total, 8192)); if (this.quiet.length > 2) this.quiet.shift();
+    }
     // decay / note-off tracking
     this.peak = Math.max(rms, this.peak * 0.97);
     if (this.last && this.last.offT == null && rms < Math.max(gate * 0.7, this.last.peak * 0.04)) { this.last.offT = start / sr; renderThrottled(); }
@@ -200,13 +215,14 @@ class Engine {
     // onset
     const sp = GT.magSpectrum(this.win(this.total, 2048)), lm = new Float32Array(sp.length);
     let flux = 0; const k0 = Math.floor(70 / (sr / 2048)), k1 = Math.floor(4000 / (sr / 2048));
-    for (let k = 0; k < sp.length; k++) lm[k] = Math.log(1 + sp[k] * 4);
+    const nf = this.nspec || (this.nspec = Float64Array.from(sp));
+    for (let k = 0; k < sp.length; k++) { nf[k] = Math.min(sp[k], nf[k] * 1.01 + 1e-7); lm[k] = Math.log(1 + Math.max(0, sp[k] - 3 * nf[k]) * 4); }
     if (this.prevLm) for (let k = k0; k < k1; k++) { const d = lm[k] - this.prevLm[k]; if (d > 0) flux += d; }
     this.prevLm = lm;
     const fh = this.fluxHist || (this.fluxHist = []); const fmean = fh.length ? fh.reduce((x, y) => x + y, 0) / fh.length : 0, fprev = fh.length ? fh[fh.length - 1] : 0;
     fh.push(flux); if (fh.length > 12) fh.shift();
     window.__flux && window.__flux.push([+(start / sr).toFixed(2), +flux.toFixed(1), +rms.toFixed(4)]);
-    const fthr = Math.max(14, fmean * 2.2 + 6);
+    const fthr = Math.max(12, fmean * 2.5 + 6);
     const onset = rms > gate && flux > fthr && flux >= fprev && bi - this.lastOnset >= 4;
     if (this.pending && (onset || this.total >= this.pending.need)) this.analyze(onset ? start : Math.min(this.total, this.pending.need));
     if (onset) { this.lastOnset = bi; this.pending = { t: start / sr, s: start, need: start + Math.floor(0.2 * sr), peak: rms }; }
@@ -222,13 +238,14 @@ class Engine {
   }
   analyze(end) {
     const p = this.pending; this.pending = null;
-    const L = end - p.s; if (L < 1800) return;
+    const L = end - p.s; if (L < 1800 || p.peak < this.noise * 4) return;
     let n = 2048; while (n * 2 <= Math.min(L, 8192)) n *= 2;
     const buf = this.win(end, n), sr = this.sr;
     const pre = p.s - n >= 0 && this.total - (p.s - 0) < this.RING - n ? this.win(p.s, n) : null;   // what was ringing just before the attack
-    const found = GT.polyDetect(buf, sr, { pre, preGain: 0.6 });
+    const found = GT.polyDetect(buf, sr, { pre, preGain: 0.6, rel: 0.36, abs: 0.95, peakThr: 0.17, noise: this.quiet && this.quiet.map((q) => q.subarray(8192 - n)), noiseGain: 1.1, minMidi: Math.min(...tuningMidi()) + S.capo, maxMidi: Math.max(...tuningMidi()) + S.capo + S.maxFret });
     // a lone weak "octave/12th above" partner of a strong note is almost always its harmonic, not a second string
     if (found.length === 2) { const [lo, hi] = found, d = hi.midi - lo.midi; if ((d === 12 || d === 19 || d === 24) && hi.score < 0.6 * lo.score) found.pop(); }
+    if ($('mode').value === 'mono' && found.length > 1) { found.sort((x, y) => y.score - x.score); found.length = 1; }
     if (!found.length) return;
     const ev = { t: p.t, notes: found.map((x) => x.midi), scores: found.map((x) => x.score), peak: p.peak, offT: null };
     this.last = ev; onEvent(ev);
@@ -273,7 +290,7 @@ function stop() {
   $('btnStart').textContent = '● マイク開始'; $('btnStart').classList.remove('rec'); $('status').textContent = '停止しました。保存・コピーできます';
   renderScore();
 }
-$('gain').oninput = () => { if (S.engine && S.engine.gain) S.engine.gain.gain.value = +$('gain').value; };
+$('gain').oninput = () => { if (S.engine && S.engine.gain) S.engine.gain.gain.value = +$('gain').value / 2.5; };
 $('btnStart').onclick = () => begin('mic');
 $('btnDemo').onclick = () => begin('demo');
 $('btnClear').onclick = () => { S.events = []; S.t0 = null; S.nextId = 1; renderScore(); drawFretboard([]); $('note').textContent = '–'; };

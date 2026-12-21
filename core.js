@@ -99,10 +99,14 @@
     const minM = o.minMidi || 36, maxM = o.maxMidi || 88, maxNotes = o.maxNotes || 6;
     const n = buf.length, mag = magSpectrum(buf), binHz = sr / n;
     if (o.pre && o.pre.length === n) { const pm = magSpectrum(o.pre), k = o.preGain == null ? 1 : o.preGain; for (let i = 0; i < mag.length; i++) mag[i] = Math.max(0, mag[i] - k * pm[i]); }
+    if (o.noise && o.noise.length) {
+      const acc = new Float64Array(mag.length); o.noise.forEach((nb) => { const m = magSpectrum(nb); for (let i = 0; i < acc.length; i++) acc[i] += m[i] / o.noise.length; });
+      const g = o.noiseGain || 1.5; for (let i = 0; i < mag.length; i++) mag[i] = Math.max(0, mag[i] - g * acc[i]);
+    }
     let peaks = findPeaks(mag, sr, n, 60, 5000);
     if (!peaks.length) return [];
     const mx = Math.max(...peaks.map((p) => p.a));
-    peaks = peaks.map((p) => ({ f: p.f, a: Math.sqrt(p.a / mx) })).filter((p) => p.a > 0.1);
+    peaks = peaks.map((p) => ({ f: p.f, a: Math.sqrt(p.a / mx) })).filter((p) => p.a > (o.peakThr || 0.1));
     const notes = []; let first = 0;
     for (let it = 0; it < maxNotes; it++) {
       let best = null;
@@ -138,7 +142,7 @@
     let cost = 0, pos = null;
     if (fr.length) {
       const mn = Math.min(...fr), mx = Math.max(...fr), span = mx - mn;
-      cost += span > 4 ? 100 : span >= 4 ? 3 : span >= 3 ? 1 : 0;
+      cost += span > 4 ? 100 : span >= 4 ? 3 : span >= 3 ? 2 : 0;
       pos = (mn + mx) / 2;
       cost += 0.06 * mn;
       const fingers = 1 + fr.filter((f) => f > mn).length;
@@ -147,7 +151,7 @@
     cost -= 0.25 * a.filter((x) => x.fret === 0).length;
     const ss = a.map((x) => x.s);
     const gaps = Math.max(...ss) - Math.min(...ss) + 1 - a.length;
-    cost += gaps * (a.length >= 3 ? 1.5 : 0.15);
+    cost += gaps * (a.length >= 3 ? 0.7 : 0.15);
     return { assign: a.slice().sort((x, y) => x.s - y.s), cost, pos };
   }
   function candidates(notes, tuning, capo, maxFret, limit = 40) {
